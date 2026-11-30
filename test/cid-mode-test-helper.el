@@ -19,8 +19,8 @@
 ;;; Commentary:
 
 ;; Fixtures shared by the cid-mode ERT files.  The file name ends in
-;; `-helper.el' rather than `-test.el', so the glob loader in
-;; `flake.nix' treats it as support code, not as a test file.
+;; `-helper.el' rather than `-test.el', so the glob in the ERT phase of
+;; the package build treats it as support code, not as a test file.
 
 ;;; Code:
 

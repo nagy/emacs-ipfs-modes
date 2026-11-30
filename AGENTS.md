@@ -18,11 +18,17 @@ and key-bind the package from `README.org`.
   Optional module.
 - `test/` — ERT suite and the shared fixtures.
 - `nix/emacs-screenshot.nix` — the README screenshot derivation.
-- `flake.nix` — package, checks, dev shell, formatter.
+- `flake.nix` — `nagy.emacs` config of the `github:nagy/common` flake
+  part, which supplies the package build, the ERT run, the lint gate
+  and the dev shell; plus the screenshot packages and their
+  `nur-packages` input.
 
 ## Build and test
 
-- `nix flake check` — the gate.
+- `nix flake check` — the gate: `checks.cid-mode` (the package, whose
+  `doCheck` runs the suite), `checks.lint` (package-lint and checkdoc)
+  and `checks.treefmt`.
+- `nix build` — the package alone; the ERT suite runs inside it.
 - ERT alone, for a fast loop:
   `emacs -Q --batch -L . -L test -l test/cid-mode-test.el -f ert-run-tests-batch-and-exit`
 - `nix build .#checks.x86_64-linux.lint` — the lint check alone.
@@ -30,6 +36,10 @@ and key-bind the package from `README.org`.
   README image.
 - `nix fmt` — formats the Nix files.  Lisp has no formatter here.
 - `nix develop` — Emacs and nix in the shell.
+
+Besides `name` and `src`, the flake states nothing about the package:
+version, description, licence, homepage and maintainers come from the
+header of `cid-mode.el`, and the `test/` suite is found by convention.
 
 ## Architecture
 
@@ -75,6 +85,11 @@ varints.
 
 - Keep `pname`, the file name, the provided feature and the mode name
   at `cid-mode`.  `use-package cid-mode` resolves all three.
+- Keep `Version:`, the `;;; <file> --- <summary>` line,
+  `SPDX-License-Identifier:`, `URL:` and `Author:` accurate in
+  `cid-mode.el`.  The flake reads the package metadata from that
+  header, not from `flake.nix`, and fails evaluation on a missing
+  `Version:` or summary.
 - Give every user-facing command an `;;;###autoload` cookie.  The ERT
   tests `cid-autoloads` and `embark-cid-autoloads` check them.
 
@@ -103,7 +118,7 @@ varints.
 
 - Never silence a byte-compile warning.  Fix it.
 - Do not silence the lint gate.  A new prefix family belongs in
-  `package-lint--sane-prefixes`, not in a blanket disable.
+  `lint.prefixes` in `flake.nix`, not in a blanket disable.
 
 ## Conventions
 
@@ -129,8 +144,8 @@ varints.
 
 - One file per source unit, named `test/<unit>-test.el`.
 - Put a shared fixture into `test/cid-mode-test-helper.el`.  The
-  `-helper` name keeps the file out of the `test/*-test.el` glob that
-  the flake loads, so only real tests run.
+  `-helper` name keeps the file out of the `test/*-test.el` glob of the
+  ERT phase, so only real tests run.
 - Ship a test with every behavior change.  The suite runs inside
   `nix flake check`.
 - Read the section tree, not the buffer text.  Use
@@ -156,8 +171,9 @@ varints.
 
 `melpaBuild` adds only `share/emacs/site-lisp` to `load-path`, so the
 `elpa/<pkg>-<version>` directory of a requirement never arrives by
-itself.  The flake builds against a wrapped Emacs that carries
-magit-section and its closure.
+itself.  The flake part builds against a wrapped Emacs that carries
+magit-section and its closure, and the ERT phase calls
+`package-initialize` for the same reason.
 
 ## Open work
 
