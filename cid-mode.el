@@ -2,11 +2,12 @@
 
 ;; Copyright (C) 2026  Daniel Nagy
 
-;; Author: Daniel Nagy
+;; Author: Daniel Nagy <danielnagy@posteo.de>
 ;; Version: 0.1.0
 ;; Keywords: tools, ipfs
 ;; Package-Requires: ((emacs "30.1") (magit-section "3.3.0"))
 ;; URL: https://github.com/nagy/emacs-ipfs-modes
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;; This file is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU Affero General Public License as

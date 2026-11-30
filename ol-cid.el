@@ -6,6 +6,7 @@
 ;; Version: 0.1.0
 ;; Keywords: tools, ipfs, org
 ;; URL: https://github.com/nagy/emacs-ipfs-modes
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;; This file is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU Affero General Public License as
