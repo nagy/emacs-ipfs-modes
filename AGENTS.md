@@ -5,7 +5,7 @@
 Emacs Lisp package for working with IPFS data in Emacs.  `cid-mode`
 decodes and browses IPFS Content Identifiers.  `ol-cid.el` adds an Org
 link type and `embark-cid.el` adds Embark actions.  The runtime floor
-Emacs 30.1.  The license AGPL-3.0-or-later.  Users install, configure
+Emacs 31.1.  The license AGPL-3.0-or-later.  Users install, configure
 and key-bind the package from `README.org`.
 
 ## Layout
@@ -164,7 +164,7 @@ varints.
 
 |Dependency    |Required?|Why                                             |
 |--------------|---------|------------------------------------------------|
-|Emacs 30.1    |yes      |`cl-defstruct`, `defvar-keymap`, `string-replace`|
+|Emacs 31.1    |yes      |`incf`, `evenp`, `cl-defstruct`, `defvar-keymap` |
 |magit-section |yes      |the section tree and its keymaps                |
 |ol (org)      |soft     |`ol-cid.el`                                     |
 |embark        |soft     |`embark-cid.el`                                 |

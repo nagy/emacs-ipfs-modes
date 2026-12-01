@@ -5,7 +5,7 @@
 ;; Author: Daniel Nagy <danielnagy@posteo.de>
 ;; Version: 0.1.0
 ;; Keywords: tools, ipfs
-;; Package-Requires: ((emacs "30.1") (magit-section "3.3.0"))
+;; Package-Requires: ((emacs "31.1") (magit-section "3.3.0"))
 ;; URL: https://github.com/nagy/emacs-ipfs-modes
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -175,10 +175,7 @@ Codes and names from the canonical go-multicodec table in the
 IPFS Kubo source.  Digest-size is the expected length in bytes,
 or 0 for variable.")
 
-;; `char' spells the same class as `any' but avoids a package-lint
-;; false positive: package-lint reads the bare symbol `any' as the
-;; Emacs 31 alias and demands a newer Emacs dependency.
-(rx-define cid-char (char "A-Za-z0-9"))
+(rx-define cid-char (any "A-Z" "a-z" "0-9"))
 
 (rx-define cid-v0
   (seq (repeat 46 cid-char)))
@@ -208,7 +205,7 @@ Return nil if STR contains characters outside the base58 alphabet."
       ;; Count leading '1's (which decode to leading zero bytes)
       (while (and (< leading-ones (length str))
                   (= (aref str leading-ones) ?1))
-        (cl-incf leading-ones))
+        (incf leading-ones))
       ;; Decode the rest
       (let ((body (substring str leading-ones)))
         (when (string-empty-p body)
@@ -290,7 +287,7 @@ Return a byte vector, or nil on invalid input."
   (declare (side-effect-free t))
   (let ((len (length str))
         (result nil))
-    (when (cl-evenp len)
+    (when (evenp len)
       (dotimes (i (/ len 2))
         (push (string-to-number (substring str (* i 2) (+ (* i 2) 2)) 16)
               result))
@@ -311,7 +308,7 @@ Return (VALUE . NEW-POS) or nil if there are not enough bytes."
         (let ((b (aref v i)))
           (setq value (logior value (ash (logand b #x7f) shift))
                 shift (+ shift 7))
-          (cl-incf i)
+          (incf i)
           (when (zerop (logand b #x80))
             (throw 'done (cons value i)))))
       nil)))  ; incomplete varint
