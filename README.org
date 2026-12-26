@@ -8,9 +8,9 @@ similar to the online tool at https://cid.ipfs.tech/.
 A CID is a self-describing content address.  The mode shows its
 components: version, multibase encoding, multicodec, multihash
 algorithm and digest, the raw bytes and the CIDv0 equivalent.  The
-buffer renders as collapsible =magit-section= groups.  Decoding runs
-locally: the mode touches the network only when a command opens a
-gateway URL.
+buffer derives from =list-detail-mode=, so fields align and sections
+fold through =magit-section=.  Decoding runs locally: the mode touches
+the network only when a command or a typed link opens a gateway URL.
 
 * Install
 
@@ -63,7 +63,6 @@ inputs.emacs-ipfs-modes.packages.${system}.cid-mode.override {
 | =M-x cid-decode-from-raw=      | Build a CIDv1 with the raw codec from a hex digest; non-interactively returns the string |
 | =M-x cid-revert=               | Render the buffer again; identical data keeps the current render           |
 | =M-x cid-copy-cid=             | Copy the CID string to the kill ring                                        |
-| =M-x cid-copy-field-value=     | Copy the value of the field at point                                        |
 | =M-x cid-open-gateway=         | Open the CID on =cid-gateway-url=                                             |
 | =M-x cid-bookmark-jump=        | Jump to a CID bookmark                                                      |
 
@@ -73,54 +72,55 @@ trailing punctuation still resolves.
 
 * Key bindings
 
-| Key       | Command                      | Description                        |
-|-----------+------------------------------+------------------------------------|
-| =RET=, =y=  | =cid-copy-field-value=         | copy the field value at point      |
-| =TAB=       | =magit-section-toggle=         | fold or unfold the section         |
-| =S-TAB=     | =magit-section-cycle-global=   | fold or unfold every section       |
-| =M-TAB=     | =magit-section-cycle=          | fold the section and its children  |
-| =g=         | =cid-revert=                   | render the value again             |
-| =w=         | =cid-copy-cid=                 | copy the CID string                |
-| =b=         | =cid-open-gateway=             | open the CID on the gateway        |
-| =q=         | =quit-window=                  | bury the buffer                    |
+| Key       | Command                      | Description                          |
+|-----------+------------------------------+--------------------------------------|
+| =RET=       | =list-detail-visit-value=      | open the typed link at point         |
+| =w=         | =list-detail-copy-value=       | copy the link value, or the line     |
+| =TAB=       | =magit-section-toggle=         | fold or unfold the section           |
+| =S-TAB=     | =magit-section-cycle-global=   | fold or unfold every section         |
+| =M-TAB=     | =magit-section-cycle=          | fold the section and its children    |
+| =n=, =p=    | =next-line=, =previous-line=   | move between lines                   |
+| =g=         | =cid-revert=                   | render the value again               |
+| =c=         | =cid-copy-cid=                 | copy the CID string                  |
+| =b=         | =cid-open-gateway=             | open the CID on the gateway          |
+| =q=         | =quit-window=                  | bury the buffer                      |
 
-A field line copies its value on =RET=, not only the label.  The
-section headings and the field labels feed Imenu, so =imenu= reaches
-every section of the buffer.
+The Gateway field and the CIDv0 or CIDv1 equivalent are typed links.
+=RET= follows the link, opening the gateway or decoding the other
+form, and =w= copies its value.  Plain text values copy their whole
+line on =w=.  The section headings and the field labels feed Imenu,
+so =imenu= reaches every section of the buffer.
 
 A render keeps the reader in place.  Folds and point survive
-=cid-revert=, because the mode records the section, the line offset
-and the column, then finds the section again by identity.  A field
-that moves down the buffer keeps the reader on its own line.
+=cid-revert= through =list-detail-render=, which finds the section
+again by its key path.
 
 * Buffers and bookmarks
 
 The buffer name holds the CID: =CID: <cid>=.  Decoding the same CID
 again reuses the buffer, its folds and its point.  A decode whose
-data and section hook match the last render skips the render, so a
+data and render options match the last render skips the render, so a
 repeated =M-x cid-decode= costs nothing.  =C-x r m= stores a bookmark,
 because the buffer installs a bookmark handler, and the bookmark
 displays as =CID: <cid>=.
 
 * Customization
 
-=M-x customize-group cid= reaches every option and face:
+=M-x customize-group cid= reaches every option:
 
 - =cid-gateway-url= -- gateway base URL.  The default reads the
   =IPFS_GATEWAY= environment variable, then falls back to
   =https://ipfs.io=
 - =cid-hex-bytes-per-line= -- bytes per line in the raw hex dump
   (=16= by default)
-- =cid-sections-hook= -- the functions that insert the sections.
-  Remove an entry to hide a section, reorder it to move the section
 - =cid-decode-hook= -- runs after the buffer renders, with =cid--info=
   bound.  Use it for extra decoration; =cid-mode-hook= runs before the
   data exists.  A render that is skipped leaves the hook unrun
-- =cid-header-face=, =cid-section-face=, =cid-field-face= -- the faces
-  of the buffer
 
-The buffer truncates long lines.  A CID and a hex digest have no
-break points, so a wrapped value would read as two values.
+The detail buffer uses the label and value faces of =list-mode=, and
+the heading faces of =magit-section=.  The buffer truncates long
+lines.  A CID and a hex digest have no break points, so a wrapped value
+would read as two values.
 
 #+begin_src elisp
 (use-package cid-mode
@@ -188,8 +188,9 @@ emacs -Q --batch -L . -L test -l test/cid-mode-test.el \
   -f ert-run-tests-batch-and-exit
 #+end_src
 
-The Nix build runs the same suite in its check phase, with the
-=magit-section= dependencies on the load path.
+The Nix build runs the same suite in its check phase, with =list-mode=
+and =magit-section= on the load path.  Without Nix, add the =list-mode=
+source directory with =-L=, and its dependencies on the load path.
 
 * License
 

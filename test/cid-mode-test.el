@@ -84,47 +84,33 @@ render with no folds, no point record and no stale section tree."
        (when (get-buffer name)
          (kill-buffer name)))))
 
-(defun cid-test--section (type &optional value)
-  "Return the section of TYPE with VALUE in the current buffer.
-A nil VALUE matches the first section of TYPE."
+(defun cid-test--section (path)
+  "Return the section whose value is PATH in the current buffer."
   (let (found)
     (magit-map-sections
      (lambda (section)
-       (when (and (eq (oref section type) type)
-                  (or (null value) (equal (oref section value) value)))
+       (when (equal (oref section value) path)
          (setq found section))))
     found))
 
 (defun cid-test--root-values ()
-  "Return the value of every child of the root section, in order."
-  (mapcar (lambda (section) (oref section value))
+  "Return the first key of every child of the root section, in order."
+  (mapcar (lambda (section) (car (oref section value)))
           (oref magit-root-section children)))
 
-(defun cid-test--child-values (type value)
-  "Return the values of the children of the section of TYPE and VALUE."
-  (mapcar (lambda (section) (oref section value))
-          (oref (cid-test--section type value) children)))
+(defun cid-test--child-values (path)
+  "Return the last key of every child of the section at PATH."
+  (mapcar (lambda (section) (car (last (oref section value))))
+          (oref (cid-test--section path) children)))
 
 (defun cid-test--line ()
   "Return the buffer line at point, without text properties."
   (buffer-substring-no-properties (line-beginning-position)
                                   (line-end-position)))
 
-(defun cid-test--render-alpha (&optional prefix extra)
-  "Render a test tree that holds one Alpha group.
-PREFIX adds that many lines above the group and EXTRA that many
-lines at the top of the group body."
-  (let ((inhibit-read-only t))
-    (erase-buffer)
-    (magit-insert-section (cid-root 'cid)
-      (dotimes (_ (or prefix 0))
-        (insert "padding\n"))
-      (magit-insert-section (cid-section "Alpha")
-        (magit-insert-heading (propertize "Alpha\n" 'face 'cid-section-face))
-        (dotimes (i (or extra 0))
-          (insert (format "extra%d\n" i)))
-        (insert "one\ntwo\nthree\n")))
-    (set-buffer-modified-p nil)))
+(defun cid-test--elt (map key)
+  "Return MAP's association of KEY."
+  (cdr (assoc key map)))
 
 (defun cid-test--decode-in-place (cid)
   "Decode CID into the current buffer, without selecting a window."
@@ -694,6 +680,112 @@ multibase/multicodec/multihash tables."
                        "(side-effect-free t))") nil t)))))
 
 
+;;; Detail map
+
+(ert-deftest cid-detail-map-sections-v0 ()
+  "The detail map of a CIDv0 lists its sections in order."
+  (let* ((raw (cid--base58-decode cid-test--v0-str))
+         (info (cid--parse-v0 cid-test--v0-str raw))
+         (map (cid--detail-map info)))
+    (should (equal (mapcar #'car map)
+                   '("Identity" "Multihash" "Sizes" "Raw Bytes"
+                     "CIDv1 Equivalent")))
+    (let ((identity (cid-test--elt map "Identity"))
+          (multihash (cid-test--elt map "Multihash")))
+      (should (equal (mapcar #'car identity)
+                     '("CID" "Version" "Multibase" "Codec" "Gateway")))
+      (should (equal (cid-test--elt identity "CID") cid-test--v0-str))
+      (should (equal (cid-test--elt identity "Version") "CIDv0"))
+      (should (equal (mapcar #'car multihash)
+                     '("Algorithm" "Digest Size" "Digest (hex)"
+                       "Digest (base32)" "Digest (base58btc)")))
+      (should (equal (cid-test--elt multihash "Digest (hex)")
+                     cid-test--v0-digest-hex))
+      (let ((link (cid-test--elt (cid-test--elt map "CIDv1 Equivalent")
+                                 "CIDv1 (base32)")))
+        (should (cid-link-p link))
+        (should (eq (cid-link-action link) 'decode))
+        (should (equal (cid-link-cid link) (cid--cidv0-to-v1 info)))))))
+
+(ert-deftest cid-detail-map-sections-v1 ()
+  "A CIDv1 detail map holds the CIDv0 equivalent instead."
+  (let* ((raw (cid--decode-base cid-test--v1-str ?b))
+         (info (cid--parse-v1 cid-test--v1-str ?b raw))
+         (map (cid--detail-map info)))
+    (should (equal (mapcar #'car map)
+                   '("Identity" "Multihash" "Sizes" "Raw Bytes"
+                     "CIDv0 Equivalent")))
+    (let ((link (cid-test--elt (cid-test--elt map "CIDv0 Equivalent")
+                               "CIDv0")))
+      (should (cid-link-p link))
+      (should (eq (cid-link-action link) 'decode))
+      (should (equal (cid-link-cid link) (cid--cidv1-to-v0 info))))))
+
+(ert-deftest cid-detail-map-warnings ()
+  "Errors become a Warnings section with warning faces."
+  (let* ((info (cid-info--create
+                :cid-string "test" :version 1 :multibase "base32"
+                :codec "raw" :codec-code #x55
+                :multihash-name "identity" :multihash-code 0
+                :digest-size 0 :digest nil :raw-bytes []
+                :errors '("Problem B" "Problem A")))
+         (warnings (cid-test--elt (cid--detail-map info) "Warnings")))
+    (should (equal (mapcar #'car warnings)
+                   '("Warning 1" "Warning 2")))
+    (should (equal (cid-test--elt warnings "Warning 1") "Problem A"))
+    (should (eq (get-text-property 0 'face (cid-test--elt warnings "Warning 1"))
+                'warning))))
+
+(ert-deftest cid-detail-map-raw-bytes ()
+  "Raw bytes print one offset per line."
+  (let* ((raw (cid--decode-base cid-test--v1-str ?b))
+         (info (cid--parse-v1 cid-test--v1-str ?b raw))
+         (lines (cid-test--elt (cid--detail-map info) "Raw Bytes")))
+    (should (equal (mapcar #'car lines) '("0000" "0010" "0020")))
+    (should (string-prefix-p "01 70 12 20 " (cid-test--elt lines "0000")))))
+
+
+;;; Typed values
+
+(ert-deftest cid-link-text-and-things ()
+  "A CID link prints clickable text and answers things."
+  (let* ((link (cid-link-create :cid cid-test--v0-str :action 'decode))
+         (text (list-value-text link)))
+    (should (equal text cid-test--v0-str))
+    (should (eq (get-text-property 0 'list-value text) link))
+    (should (eq (get-text-property 0 'face text) 'link))
+    (should (equal (list-value-things link)
+                   (list (cons 'cid cid-test--v0-str)
+                         (cons 'url (format "%s/ipfs/%s"
+                                            cid-gateway-url
+                                            cid-test--v0-str)))))))
+
+(ert-deftest cid-link-visit-decode ()
+  "Visiting a decode link decodes its CID."
+  (let ((called nil)
+        (link (cid-link-create :cid cid-test--v1-str :action 'decode)))
+    (cl-letf (((symbol-function 'cid-decode)
+               (lambda (cid) (setq called cid))))
+      (list-value-visit link)
+      (should (equal called cid-test--v1-str)))))
+
+(ert-deftest cid-link-visit-gateway ()
+  "Visiting a gateway link opens the gateway URL."
+  (let ((called nil)
+        (link (cid-link-create :cid cid-test--v0-str :action 'gateway)))
+    (cl-letf (((symbol-function 'browse-url)
+               (lambda (url) (setq called url))))
+      (list-value-visit link)
+      (should (equal called (format "%s/ipfs/%s"
+                                    cid-gateway-url cid-test--v0-str))))))
+
+(ert-deftest cid-link-unknown-action ()
+  "An unknown link action signals a `user-error'."
+  (should-error (list-value-visit
+                 (cid-link-create :cid "test" :action 'bogus))
+                :type 'user-error))
+
+
 ;;; Major mode
 
 (ert-deftest cid-mode-initialization ()
@@ -701,28 +793,28 @@ multibase/multicodec/multihash tables."
   (with-temp-buffer
     (cid-mode)
     (should (eq major-mode 'cid-mode))
+    (should (derived-mode-p 'list-detail-mode))
     (should buffer-read-only)
     (should (eq revert-buffer-function #'cid-revert))
     (should (eq bookmark-make-record-function #'cid--bookmark-make-record))
     (should (eq imenu-create-index-function #'cid--imenu-index))
     (should-not list-buffers-directory)
-    ;; Marker-free positions and no child-count rewrite: the render
-    ;; inserts once, and both options protect the recorded integers.
     (should magit-section-inhibit-markers)
-    (should-not magit-section-show-child-count)))
+    (should truncate-lines)
+    (should-not magit-section-highlight-current)))
 
 
 ;;; Section tree
 
 (ert-deftest cid-sections-structure ()
-  "The default hook renders one section per data group, in order."
+  "The detail map renders one section per data group, in order."
   (cid-test--with-buffer cid-test--v0-str
     (should (equal (cid-test--root-values)
                    '("Identity" "Multihash" "Sizes" "Raw Bytes"
                      "CIDv1 Equivalent")))
-    (should (equal (cid-test--child-values 'cid-section "Identity")
-                   '("CID" "Version" "Multibase" "Codec")))
-    (should (equal (cid-test--child-values 'cid-section "Multihash")
+    (should (equal (cid-test--child-values '("Identity"))
+                   '("CID" "Version" "Multibase" "Codec" "Gateway")))
+    (should (equal (cid-test--child-values '("Multihash"))
                    '("Algorithm" "Digest Size" "Digest (hex)"
                      "Digest (base32)" "Digest (base58btc)")))))
 
@@ -732,115 +824,76 @@ multibase/multicodec/multihash tables."
     (should (equal (cid-test--root-values)
                    '("Identity" "Multihash" "Sizes" "Raw Bytes"
                      "CIDv0 Equivalent")))
-    (should (equal (cid-test--child-values 'cid-section "Identity")
-                   '("CID" "Version" "Multibase" "Codec")))))
+    (should (equal (cid-test--child-values '("Identity"))
+                   '("CID" "Version" "Multibase" "Codec" "Gateway")))))
 
-(ert-deftest cid-sections-root-ident ()
-  "The root section value names the buffer kind.
-Two buffer kinds that shared a root value would share fold state
-through the ident-keyed visibility cache."
+(ert-deftest cid-mode-detail-row ()
+  "The detail buffer keeps a map row whose key is the CID."
   (cid-test--with-buffer cid-test--v0-str
-    (should (equal (magit-section-ident magit-root-section)
-                   '((cid-root . cid))))))
+    (should (list-map-row-p list-detail-row))
+    (should (equal (list-row-key list-detail-row) cid-test--v0-str))
+    (should (equal (list-row-details list-detail-row)
+                   (cid--detail-map cid--info)))))
 
 (ert-deftest cid-sections-markers-inhibited ()
   "Section positions are integers, not markers."
   (cid-test--with-buffer cid-test--v0-str
     (should (integerp (oref magit-root-section start)))
     (should (integerp (oref magit-root-section end)))
-    (should (integerp (oref (cid-test--section 'cid-field "CID") start)))))
+    (should (integerp (oref (cid-test--section '("Identity" "CID"))
+                            start)))))
 
-(ert-deftest cid-sections-field-keymap ()
-  "A field section carries the field keymap and copies its value."
+(ert-deftest cid-detail-copy-value ()
+  "Copying at a link copies its typed value without properties."
   (cid-test--with-buffer cid-test--v0-str
-    (let ((section (cid-test--section 'cid-field "Digest (hex)")))
-      (should (eq (oref section keymap) 'magit-cid-field-section-map))
-      (goto-char (oref section start))
-      (cid-copy-field-value)
-      (should (equal (current-kill 0) cid-test--v0-digest-hex)))))
-
-(ert-deftest cid-sections-copy-strips-properties ()
-  "Magit filters text properties, so the field copy reads a position.
-`cid-copy-field-value' slices the buffer at the section start plus
-the label width, which gives plain text."
-  (cid-test--with-buffer cid-test--v0-str
-    (goto-char (oref (cid-test--section 'cid-field "Version") start))
-    (cid-copy-field-value)
-    (should (equal (current-kill 0) "CIDv0"))))
+    (goto-char (oref (cid-test--section '("Identity" "Gateway")) start))
+    (search-forward "https://")
+    (goto-char (match-beginning 0))
+    (list-detail-copy-value)
+    (should (equal (current-kill 0)
+                   (format "%s/ipfs/%s" cid-gateway-url cid-test--v0-str)))))
 
 (ert-deftest cid-fold-survives-render ()
-  "A fold comes back after a render, through the section ident."
+  "A fold comes back after a render."
   (cid-test--with-buffer cid-test--v0-str
-    (let* ((section (cid-test--section 'cid-section "Multihash"))
+    (let* ((section (cid-test--section '("Multihash")))
            (body (1+ (oref section content))))
       (magit-section-hide section)
       (should (oref section hidden))
       (should (invisible-p body))
       (cid--render)
-      (let ((new (cid-test--section 'cid-section "Multihash")))
+      (let ((new (cid-test--section '("Multihash"))))
         (should (oref new hidden))
         (should (invisible-p (1+ (oref new content))))))))
 
-(ert-deftest cid-point-kept-with-padding-above ()
-  "Padding above the section keeps the reader on the same line."
-  (with-temp-buffer
-    (cid-mode)
-    (cid-test--render-alpha)
-    (goto-char (point-min))
-    (search-forward "three")
-    (beginning-of-line)
-    (let ((record (cid--point-record)))
-      (cid-test--render-alpha 2 nil)
-      (cid--restore-record record)
-      (should (equal (cid-test--line) "three")))))
-
-(ert-deftest cid-point-follows-offset-inside-section ()
-  "A line added inside the section keeps the offset, not the identity.
-This is the documented cost of a body line without a section of its
-own."
-  (with-temp-buffer
-    (cid-mode)
-    (cid-test--render-alpha)
-    (goto-char (point-min))
-    (search-forward "three")
-    (beginning-of-line)
-    (let ((record (cid--point-record)))
-      (cid-test--render-alpha 0 1)
-      (cid--restore-record record)
-      (should (equal (cid-test--line) "two")))))
-
-(ert-deftest cid-point-min-when-section-dropped ()
-  "A dropped section sends point to `point-min'."
-  (with-temp-buffer
-    (cid-mode)
-    (cid-test--render-alpha)
-    (goto-char (point-min))
-    (search-forward "two")
-    (let ((record (cid--point-record))
-          (inhibit-read-only t))
-      (erase-buffer)
-      (magit-insert-section (cid-root 'cid)
-        (magit-insert-section (cid-section "Beta")
-          (magit-insert-heading "Beta\n")
-          (insert "other\n")))
-      (cid--restore-record record)
-      (should (= (point) (point-min))))))
+(ert-deftest cid-point-kept-across-render ()
+  "A render keeps the reader on the same field."
+  (cid-test--with-buffer cid-test--v1-str
+    (goto-char (oref (cid-test--section '("Multihash" "Digest (hex)"))
+                     start))
+    (let ((line (cid-test--line)))
+      (cid--render)
+      (should (equal (cid-test--line) line)))))
 
 (ert-deftest cid-render-skipped-when-data-unchanged ()
   "An identical decode keeps the section objects."
   (cid-test--with-buffer cid-test--v1-str
-    (let ((section (cid-test--section 'cid-section "Identity")))
+    (let ((section (cid-test--section '("Identity"))))
       (cid-test--decode-in-place cid-test--v1-str)
-      (should (eq (cid-test--section 'cid-section "Identity") section)))))
+      (should (eq (cid-test--section '("Identity")) section)))))
 
-(ert-deftest cid-render-runs-when-hook-changed ()
-  "A changed section hook renders again, so a new hook takes effect."
+(ert-deftest cid-render-runs-when-option-changed ()
+  "A changed hex width renders again without losing a fold."
   (cid-test--with-buffer cid-test--v1-str
-    (should (member "Sizes" (cid-test--root-values)))
-    (let ((cid-sections-hook '(cid-insert-header-section
-                               cid-insert-identity-section)))
-      (cid-test--decode-in-place cid-test--v1-str))
-    (should (equal (cid-test--root-values) '("Identity")))))
+    (should (equal (cid-test--child-values '("Raw Bytes"))
+                   '("0000" "0010" "0020")))
+    (let ((section (cid-test--section '("Multihash"))))
+      (magit-section-hide section)
+      (let ((cid-hex-bytes-per-line 8))
+        (cid-test--decode-in-place cid-test--v1-str))
+      (should (oref (cid-test--section '("Multihash")) hidden)))
+    (should (equal (cid-test--child-values '("Raw Bytes"))
+                   '("0000" "0008" "0010" "0018" "0020")))))
 
 (ert-deftest cid-imenu-index ()
   "The imenu index holds the headings and fields in buffer order."
@@ -848,14 +901,17 @@ own."
     (let ((index (cid--imenu-index)))
       (should (member "Identity" (mapcar #'car index)))
       (should (member "Digest (hex)" (mapcar #'car index)))
-      (should-not (member "QmbGtJg23skhvFmu9mJiePVByhfzu5rwo74MEkVDYAmF5T"
-                          (mapcar #'car index)))
+      (should-not (member cid-test--v0-str (mapcar #'car index)))
+      (should-not (member "0000" (mapcar #'car index)))
       (should (= (cdr (assoc "Digest (hex)" index))
-                 (oref (cid-test--section 'cid-field "Digest (hex)") start)))
+                 (oref (cid-test--section '("Multihash" "Digest (hex)"))
+                       start)))
       ;; Positions ascend, so the menu reads in buffer order.
       (should (equal (mapcar #'cdr index)
-                     (sort (mapcar #'cdr index) #'<))))))
-
+                     (sort (mapcar #'cdr index) #'<))))
+    (let ((cid-hex-bytes-per-line 1))
+      (cid-test--decode-in-place cid-test--v0-str))
+    (should-not (member "000a" (mapcar #'car (cid--imenu-index))))))
 
 ;;; Autoloads
 

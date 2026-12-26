@@ -5,7 +5,7 @@
 ;; Author: Daniel Nagy <danielnagy@posteo.de>
 ;; Version: 0.1.0
 ;; Keywords: tools, ipfs
-;; Package-Requires: ((emacs "31.1") (magit-section "3.3.0"))
+;; Package-Requires: ((emacs "31.1") (list-mode "0.2.0") (magit-section "4.7.0"))
 ;; URL: https://github.com/nagy/emacs-ipfs-modes
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -52,6 +52,10 @@
 (require 'cl-lib)
 (require 'rx)
 (require 'thingatpt)
+(require 'list-mode)
+(require 'list-mode-detail)
+(require 'list-mode-map)
+(require 'list-mode-value)
 (require 'magit-section)
 
 
@@ -69,21 +73,6 @@
 The default value comes from the IPFS_GATEWAY environment variable,
 or from ipfs.io.  `cid-open-gateway' opens a CID at this gateway."
   :type 'string
-  :group 'cid)
-
-(defface cid-header-face
-  '((t :inherit outline-1))
-  "Face for the CID string header."
-  :group 'cid)
-
-(defface cid-section-face
-  '((t :inherit (font-lock-keyword-face bold)))
-  "Face for section headings (Identity, Multihash, etc.)."
-  :group 'cid)
-
-(defface cid-field-face
-  '((t :inherit font-lock-type-face))
-  "Face for field labels (CID, Version, Multibase, etc.)."
   :group 'cid)
 
 (defcustom cid-decode-hook nil
@@ -568,26 +557,52 @@ expected %d, got %d"
 
 ;;; Display
 
-(defvar-keymap magit-cid-field-section-map
-  :doc "Keymap for CID field sections (individual field lines)."
-  "RET" #'cid-copy-field-value
-  "y"   #'cid-copy-field-value)
+(cl-defstruct (cid-link (:constructor cid-link-create))
+  "Clickable link to a CID or to its gateway URL.
+CID is the CID string, LABEL is the printed text, or nil for CID,
+and ACTION is `decode' or `gateway'."
+  cid
+  label
+  action)
 
-(defvar-keymap magit-cid-section-section-map
-  :doc "Keymap for CID section headings (Identity, Multihash, etc.)."
-  "RET" #'magit-section-toggle)
+(defun cid--gateway-url (cid)
+  "Return the gateway URL of CID."
+  (format "%s/ipfs/%s" cid-gateway-url cid))
+
+(cl-defmethod list-value-text ((link cid-link))
+  "Return LINK as clickable text."
+  (let ((text (copy-sequence (or (cid-link-label link)
+                                 (cid-link-cid link)))))
+    (put-text-property 0 (length text) 'face 'link text)
+    (put-text-property 0 (length text) 'mouse-face 'highlight text)
+    (put-text-property 0 (length text) 'follow-link t text)
+    (put-text-property 0 (length text) 'list-value link text)
+    text))
+
+(cl-defmethod list-value-visit ((link cid-link))
+  "Open what LINK names."
+  (pcase (cid-link-action link)
+    ('decode (cid-decode (cid-link-cid link)))
+    ('gateway (browse-url (cid--gateway-url (cid-link-cid link))))
+    (_ (user-error "Unknown CID link action: %S" (cid-link-action link)))))
+
+(cl-defmethod list-value-things ((link cid-link))
+  "Return LINK as a `cid' thing and a gateway `url' thing."
+  (let ((cid (cid-link-cid link)))
+    (list (cons 'cid cid)
+          (cons 'url (cid--gateway-url cid)))))
 
 (defvar-keymap cid-mode-map
   :doc "Keymap for `cid-mode' buffers."
-  :parent magit-section-mode-map
+  :parent list-detail-mode-map
   "g" #'cid-revert
-  "w" #'cid-copy-cid
+  "c" #'cid-copy-cid
   "b" #'cid-open-gateway)
 
 (defvar-local cid--info nil
   "The `cid-info' struct for the current buffer.")
 
-(define-derived-mode cid-mode magit-section-mode "CID"
+(define-derived-mode cid-mode list-detail-mode "CID"
   "Major mode for displaying decoded IPFS Content Identifiers.
 
 To decode a CID, type \\[cid-decode].
@@ -598,157 +613,8 @@ To decode a CID, type \\[cid-decode].
   (setq-local bookmark-make-record-function #'cid--bookmark-make-record)
   (setq-local imenu-create-index-function #'cid--imenu-index)
   (setq-local list-buffers-directory nil)
-  ;; A render inserts the whole tree once and then only reads it, and
-  ;; no section opens a lazy body, so plain integers stay valid and a
-  ;; large tree avoids the superlinear marker cost.  Never give a
-  ;; section a lazy body (`magit-insert-section-body'): it signals
-  ;; `markerp' here.  Never edit the buffer after a render: the
-  ;; integers go stale.
   (setq-local magit-section-inhibit-markers t)
-  ;; Headings carry their text verbatim and show no child counts, so
-  ;; the count rewrite never fires and never moves recorded positions.
-  (setq-local magit-section-show-child-count nil)
-  ;; Keep the parent value of `truncate-lines'.  A CID and a hex
-  ;; digest have no break points, so a wrapped value reads as two
-  ;; values.  Spell the value out, so a change in the parent mode
-  ;; cannot silently start wrapping.
   (setq-local truncate-lines t))
-
-;;; Sections hook
-
-(defcustom cid-sections-hook
-  '(cid-insert-header-section
-    cid-insert-identity-section
-    cid-insert-multihash-section
-    cid-insert-sizes-section
-    cid-insert-raw-bytes-section
-    cid-insert-cidv0-section
-    cid-insert-cidv1-section
-    cid-insert-warnings-section)
-  "Hook run to insert sections into a `cid-mode' buffer.
-Each function is called with no arguments; `cid--info' is
-the buffer-local `cid-info' struct for the current CID.
-Functions should insert their content at point using
-`magit-insert-section' and `magit-insert-heading'.
-An error in one function does not prevent others from
-running (via `magit-run-section-hook')."
-  :type 'hook
-  :group 'cid)
-
-;;; Section inserters
-
-(defmacro cid--insert-section (title &rest body)
-  "Insert a magit-section group with TITLE heading and BODY forms."
-  (declare (indent 1))
-  `(magit-insert-section (cid-section ,title)
-     (magit-insert-heading
-       (propertize (concat ,title "\n") 'face 'cid-section-face))
-     ,@body
-     (insert "\n")))
-
-(defun cid-insert-header-section ()
-  "Insert the CID string header and version line."
-  (let ((info cid--info))
-    (cid--insert-header (cid-info-cid-string info) (cid-info-version info))
-    (insert "\n")
-    (insert (propertize
-             (format "%s - cidv%d - %s - (%s : %d : %s)"
-                     (cid-info-multibase info)
-                     (cid-info-version info)
-                     (cid-info-codec info)
-                     (cid-info-multihash-name info)
-                     (* 8 (cid-info-digest-size info))
-                     (if (cid-info-digest info)
-                         (upcase (cid--encode-hex (cid-info-digest info)))
-                       ""))
-             'face '(:inherit shadow))
-            "\n")
-    (insert "\n")))
-
-(defun cid-insert-identity-section ()
-  "Insert the Identity section with CID, Version, Multibase, Codec."
-  (let ((info cid--info))
-    (cid--insert-section "Identity"
-      (cid--insert-field "CID" (cid-info-cid-string info))
-      (cid--insert-field "Version" (format "CIDv%d" (cid-info-version info)))
-      (cid--insert-field "Multibase" (cid-info-multibase info))
-      (cid--insert-field "Codec" (cid-info-codec info))
-      (cid--insert-value (format "[0x%x]" (cid-info-codec-code info)))
-      (when-let* ((desc (cid--codec-description (cid-info-codec-code info))))
-        (cid--insert-value desc)))))
-
-(defun cid-insert-multihash-section ()
-  "Insert the Multihash section with Algorithm, Digest Size, digests."
-  (let ((info cid--info))
-    (cid--insert-section "Multihash"
-      (cid--insert-field "Algorithm"
-                         (concat (cid-info-multihash-name info)
-                                 (format " [0x%x]" (cid-info-multihash-code info))))
-      (cid--insert-field "Digest Size"
-                         (format "%d bytes / %d bits"
-                                 (cid-info-digest-size info)
-                                 (* 8 (cid-info-digest-size info))))
-      (when-let* ((digest (cid-info-digest info)))
-        (cid--insert-field "Digest (hex)" (cid--encode-hex digest))
-        (cid--insert-field "Digest (base32)" (cid--base32-encode digest))
-        (cid--insert-field "Digest (base58btc)"
-                           (cid--base58-encode digest))))))
-
-(defun cid-insert-sizes-section ()
-  "Insert the Sizes section."
-  (let ((info cid--info))
-    (cid--insert-section "Sizes"
-      (cid--insert-field "CID string"
-                         (format "%d bytes" (length (cid-info-cid-string info))))
-      (cid--insert-field "Binary"
-                         (format "%d bytes" (length (cid-info-raw-bytes info)))))))
-
-(defun cid-insert-raw-bytes-section ()
-  "Insert the Raw Bytes hex dump section."
-  (let ((info cid--info))
-    (cid--insert-section "Raw Bytes"
-      (cid--insert-hex-dump (cid-info-raw-bytes info)))))
-
-(defun cid-insert-cidv0-section ()
-  "Insert CIDv0 Equivalent section, if applicable."
-  (when-let* ((info cid--info)
-              (v0 (cid--cidv1-to-v0 info)))
-    (cid--insert-section "CIDv0 Equivalent"
-      (cid--insert-field "CIDv0" v0))))
-
-(defun cid-insert-cidv1-section ()
-  "Insert CIDv1 Equivalent section, if applicable."
-  (when-let* ((info cid--info)
-              (v1 (cid--cidv0-to-v1 info)))
-    (cid--insert-section "CIDv1 Equivalent"
-      (cid--insert-field "CIDv1 (base32)" v1))))
-
-(defun cid-insert-warnings-section ()
-  "Insert the Warnings section, if there are any."
-  (when-let* ((info cid--info)
-              (errors (cid-info-errors info))
-              (errors (reverse errors)))
-    (cid--insert-section "Warnings"
-      (dolist (err errors)
-        (insert "  " (propertize err 'face 'warning) "\n")))))
-
-(defun cid-copy-field-value ()
-  "Copy the value of the current field to the kill ring.
-Works on `cid-field' sections (field lines like Algorithm, Digest Size, etc.)."
-  (interactive)
-  (let ((section (magit-current-section)))
-    (unless (and section (eq (oref section type) 'cid-field))
-      (user-error "No field at point"))
-    ;; The buffer text is: "%-18s LABEL VALUE".  The 19 below couples
-    ;; to the padding in `cid--insert-field': change the two together.
-    (save-excursion
-      (goto-char (oref section start))
-      (forward-char 19)
-      (let ((value (buffer-substring-no-properties (point) (line-end-position))))
-        (kill-new value)
-        (message "Copied: %s" value)))))
-
-
 
 (defvar-local cid--rendered nil
   "Data of the last render of the current buffer.
@@ -757,65 +623,101 @@ and skips the render when the two match.")
 
 (defmacro cid--unless-rendered (key &rest body)
   "Unless KEY equals the data of the last render, evaluate BODY.
-KEY holds the decoded data and the section hook, so a changed CID
-or a changed hook renders and an identical one keeps the buffer,
-its point and its folds."
+KEY holds the decoded data and the render options, so a changed CID
+or option renders and an identical one keeps the buffer, its point
+and its folds."
   (declare (indent 1))
   `(unless (equal ,key cid--rendered)
      ,@body
      (setq-local cid--rendered ,key)))
 
+(defun cid--hexdump-alist (bytes)
+  "Return BYTES as an ordered detail map of offset to hex line."
+  (let ((len (length bytes))
+        (col-width (max 1 cid-hex-bytes-per-line))
+        (lines nil)
+        (offset 0))
+    (while (< offset len)
+      (let* ((end (min len (+ offset col-width))))
+        (push (cons (format "%04x" offset)
+                    (mapconcat (lambda (i) (format "%02x" (aref bytes i)))
+                               (number-sequence offset (1- end))
+                               " "))
+              lines)
+        (setq offset end)))
+    (nreverse lines)))
+
+(defun cid--detail-map (info)
+  "Return the ordered detail map of INFO."
+  (let* ((cid (cid-info-cid-string info))
+         (digest (cid-info-digest info))
+         (errors (reverse (cid-info-errors info)))
+         (codec (cid-info-codec info))
+         (codec-code (cid-info-codec-code info))
+         (description (cid--codec-description codec-code))
+         (codec-text
+          (cond
+           (description (format "%s [0x%x] - %s" codec codec-code description))
+           ((assq codec-code cid--codec-table) (format "%s [0x%x]" codec codec-code))
+           (t codec))))
+    (append
+     (list
+      (cons "Identity"
+            (list
+             (cons "CID" cid)
+             (cons "Version" (format "CIDv%d" (cid-info-version info)))
+             (cons "Multibase" (cid-info-multibase info))
+             (cons "Codec" codec-text)
+             (cons "Gateway"
+                   (cid-link-create :cid cid
+                                    :label (cid--gateway-url cid)
+                                    :action 'gateway))))
+      (cons "Multihash"
+            (append
+             (list
+              (cons "Algorithm"
+                    (format "%s [0x%x]"
+                            (cid-info-multihash-name info)
+                            (cid-info-multihash-code info)))
+              (cons "Digest Size"
+                    (format "%d bytes / %d bits"
+                            (cid-info-digest-size info)
+                            (* 8 (cid-info-digest-size info)))))
+             (when digest
+               (list
+                (cons "Digest (hex)" (cid--encode-hex digest))
+                (cons "Digest (base32)" (cid--base32-encode digest))
+                (cons "Digest (base58btc)" (cid--base58-encode digest))))))
+      (cons "Sizes"
+            (list
+             (cons "CID string" (format "%d bytes" (length cid)))
+             (cons "Binary"
+                   (format "%d bytes" (length (cid-info-raw-bytes info))))))
+      (cons "Raw Bytes" (cid--hexdump-alist (cid-info-raw-bytes info))))
+     (when-let* ((v0 (cid--cidv1-to-v0 info)))
+       (list (cons "CIDv0 Equivalent"
+                   (list (cons "CIDv0"
+                               (cid-link-create :cid v0 :action 'decode))))))
+     (when-let* ((v1 (cid--cidv0-to-v1 info)))
+       (list (cons "CIDv1 Equivalent"
+                   (list (cons "CIDv1 (base32)"
+                               (cid-link-create :cid v1 :action 'decode))))))
+     (when errors
+       (list (cons "Warnings"
+                   (cl-loop for err in errors
+                            for index from 1
+                            collect (cons (format "Warning %d" index)
+                                          (list-cell err 'warning)))))))))
+
 (defun cid--render ()
-  "Render the current buffer as a tree of CID sections.
-The tree comes from `cid-sections-hook'.  Point and the folds
-survive the render through the section idents."
-  (let ((record (cid--point-record)))
-    (let ((inhibit-read-only t))
-      (erase-buffer)
-      ;; The root value names the buffer kind, so a second mode must
-      ;; not reuse `cid'.  Keep a count or a size in the heading text
-      ;; and never in a section value: the value is the ident that
-      ;; carries the fold and the point record, and a changing ident
-      ;; loses both.
-      (magit-insert-section (cid-root 'cid)
-        (magit-run-section-hook 'cid-sections-hook))
-      (set-buffer-modified-p nil))
-    ;; Show the root to apply the folds cached in
-    ;; `magit-section-visibility-cache'.  Do it with caching off, so
-    ;; the cache keeps only the sections that a reader folded.
-    (let ((magit-section-cache-visibility nil))
-      (magit-section-show magit-root-section))
-    (cid--restore-record record)))
-
-(defun cid--point-record (&optional position)
-  "Return a record of the line at POSITION, or nil.
-The record holds the section, the line offset from the section
-start and the column, which `cid--restore-record' replays after a
-render."
-  (let ((position (or position (point))))
-    ;; Measure the offset with `line-number-at-pos' differences:
-    ;; `count-lines' answers 1 for a region inside one line.
-    (when-let* ((section (magit-section-at position)))
-      (list :section section
-            :line (- (line-number-at-pos position)
-                     (line-number-at-pos (oref section start)))
-            :column (- position
-                       (save-excursion
-                         (goto-char position)
-                         (line-beginning-position)))))))
-
-(defun cid--restore-record (record)
-  "Move point to the line that RECORD names.
-Land at `point-min' when the recorded section is gone from the
-current tree."
-  (goto-char (or (when-let* ((section (plist-get record :section)))
-                   (save-excursion
-                     (when (magit-section-goto-successor
-                            section
-                            (plist-get record :line)
-                            (plist-get record :column))
-                       (point))))
-                 (point-min))))
+  "Render `cid--info' as a detail map in the current buffer."
+  (let ((map (cid--detail-map cid--info)))
+    (setq-local list-detail-row
+                (list-map-row-create
+                 :key (cid-info-cid-string cid--info)
+                 :object map))
+    (list-detail-render map)
+    (set-buffer-modified-p nil)))
 
 (defun cid--imenu-index ()
   "Return an imenu index of the sections of the current CID buffer.
@@ -824,8 +726,13 @@ buffer order."
   (let (index)
     (magit-map-sections
      (lambda (section)
-       (when (memq (oref section type) '(cid-section cid-field))
-         (push (cons (oref section value) (oref section start)) index))))
+       (when-let* ((value (oref section value)))
+         (when (and (listp value)
+                    (not (and (> (length value) 1)
+                              (member (car value) '("Raw Bytes" "Warnings")))))
+           (push (cons (format "%s" (car (last value)))
+                       (oref section start))
+                 index)))))
     ;; `magit-map-sections' yields depth first and ends with the root,
     ;; so sort by start position to get buffer order.
     (sort index (lambda (a b) (< (cdr a) (cdr b))))))
@@ -835,8 +742,11 @@ buffer order."
   (let ((buf (get-buffer-create
               (format "CID: %s" (cid-info-cid-string info)))))
     (with-current-buffer buf
-      (cid--unless-rendered (list info cid-sections-hook)
-        (cid-mode)
+      (cid--unless-rendered
+          (list info cid-hex-bytes-per-line cid-gateway-url
+                list-detail-indent)
+        (unless (derived-mode-p 'cid-mode)
+          (cid-mode))
         (setq-local default-directory temporary-file-directory)
         (setq cid--info info)
         (cid--render)
@@ -847,42 +757,6 @@ buffer order."
         (run-hooks 'cid-decode-hook)))
     (pop-to-buffer buf)))
 
-(defun cid--insert-header (cid-string version)
-  "Insert a formatted header for CID-STRING and VERSION."
-  (insert (propertize (truncate-string-to-width cid-string 72 nil nil t)
-                      'face 'cid-header-face)
-          "\n")
-  (insert (propertize (format "CIDv%d" version)
-                      'face '(:inherit shadow :height 0.9))
-          "\n"))
-(defun cid--insert-field (label value)
-  "Insert a magit-section for a single field with LABEL and VALUE."
-  (magit-insert-section (cid-field label)
-    (insert (propertize (format "%-18s " label) 'face 'cid-field-face)
-            (propertize value 'face 'font-lock-string-face)
-            "\n")))
-
-(defun cid--insert-value (value)
-  "Insert a continuation VALUE indented to align with fields."
-  (insert (make-string 19 ?\s)
-          (propertize value 'face 'font-lock-builtin-face)
-          "\n"))
-
-(defun cid--insert-hex-dump (bytes)
-  "Insert a formatted hex dump of BYTES."
-  (let ((len (length bytes))
-        (col-width cid-hex-bytes-per-line))
-    (insert (propertize (format "  Hex dump (%d bytes)" len)
-                        'face 'font-lock-comment-face)
-            "\n")
-    (dotimes (offset len)
-      (when (zerop (mod offset col-width))
-        (when (> offset 0) (insert "\n"))
-        (insert "    "))
-      (insert (format "%02x" (aref bytes offset))))
-    (insert "\n")))
-
-
 ;;; Commands
 
 (defun cid-revert (&rest _ignored)
@@ -905,8 +779,7 @@ buffer order."
   (interactive)
   (unless (and cid--info (cid-info-cid-string cid--info))
     (user-error "No CID in this buffer"))
-  (browse-url (format "%s/ipfs/%s" cid-gateway-url
-                      (cid-info-cid-string cid--info))))
+  (browse-url (cid--gateway-url (cid-info-cid-string cid--info))))
 
 ;;;###autoload
 (defun cid-decode-from-raw (hex-digest)

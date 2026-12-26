@@ -13,6 +13,17 @@
     # The house Emacs package build, ERT run, lint gate and formatter.
     common.url = "github:nagy/common";
 
+    # The detail-buffer library that `cid-mode` derives from.  It is not
+    # in nixpkgs, so the package comes from its own flake; nixpkgs and the
+    # house part follow ours, so both packages are built by one Emacs.
+    emacs-list-mode = {
+      url = "github:nagy/emacs-list-mode";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.common.follows = "common";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
+
     # Provides lib/git.nix with mkGitRepository, used to publish the
     # README screenshot as a git branch.  Not a flake itself, so it is
     # fetched as a plain source tree and imported directly.
@@ -43,6 +54,7 @@
         {
           config,
           pkgs,
+          system,
           ...
         }:
         let
@@ -65,29 +77,32 @@
             src = ./.;
             name = "cid-mode";
 
-            packageRequires = [ pkgs.emacsPackages.magit-section ];
+            packageRequires = [
+              pkgs.emacsPackages.magit-section
+              inputs.emacs-list-mode.packages.${system}.default
+            ];
 
             lint = {
-              # Two prefix families come from other packages by design:
-              # `magit-cid-*-section-map' (the magit-section naming
-              # convention) and `embark-cid-*'.
-              prefixes = [
-                "magit-cid"
-                "embark-cid"
-              ];
+              # `embark-cid-*` comes from another package by design.
+              prefixes = [ "embark-cid" ];
 
               # package-lint assumes online ELPA, so two things have to be
-              # arranged offline.  magit-section is not in the index the
-              # sandbox sees, so it needs a stub entry; the stub rides
-              # `package-initialize', which rebuilds its package state on
-              # every call.  The deferred loads in the autoload cookies
-              # must stay, so the eval-after-load warning is turned off.
+              # arranged offline.  magit-section and list-mode are not in
+              # the index the sandbox sees, so they need stub entries; the
+              # stubs ride `package-initialize', which rebuilds its package
+              # state on every call.  The deferred loads in the autoload
+              # cookies must stay, so the eval-after-load warning is turned
+              # off.
               extraEval = [
                 "(advice-add (quote package-lint--check-eval-after-load) :override (lambda () nil))"
                 ''
                   (advice-add (quote package-initialize) :after
                     (lambda (&rest _)
-                      (push (cons (quote magit-section) (list (package-desc-create :name (quote magit-section) :version (quote (3 3 0)) :reqs nil :kind (quote single) :archive "stub" :summary "stub"))) package-alist)))''
+                      (dolist (spec (quote ((magit-section (4 7 0))
+                                            (list-mode (0 2 0)))))
+                        (let ((desc (package-desc-create :name (car spec) :version (cadr spec) :reqs nil :kind (quote single) :archive "stub" :summary "stub")))
+                          (push (cons (car spec) (list desc)) package-alist)
+                          (push (cons (car spec) (list desc)) package-archive-contents)))))''
               ];
             };
 
